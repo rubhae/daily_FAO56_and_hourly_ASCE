@@ -44,12 +44,13 @@ calc_ET0_day_EST <- function(cd, row) {
     (row$S + row$gamma2 * (1 + cd * row$WS))
 }
 
-
+# TODO: select stations to include in the logistical fit
 ### List of stations to include in the fit
 stations <- list("Taastrup","Abisko_INTERIM","Degero_INTERIM","Siikaneva_INTERIM",
                  "Grosses_Bruch","Rollesbroich","Toulouse","Borgo_Cioffi_INTERIM",
                  "LasMajadas")
 
+# TODO:  change the sub_dir to the same name as the output in the 01_calculate_dailyFAO56_...
 # Add all the stations into one file
 all_days <- list()
 all_days_full <- list()
@@ -60,6 +61,7 @@ for (i in seq_along(stations)) {
   
   ###################################################################################################################################################################
   #### Optimize script to sigmoid function 
+  # Use measured net radiation and G for Taastrup and modelled for the ICOS stations
   if (station=="Taastrup"){
     Day_clean<-dplyr::select(Day,Time,Month,Year,Day_Year,Daylength_h,TA,S,NR_MJ,G_MJ,WS,es.ta,ea,ET0_Hour,ET0_Day,gamma2)
     Day_clean<-filter(Day_clean,Year>2016) # only use Taastrup data after 2016
@@ -149,10 +151,11 @@ cd_fit_Plot<-ggplot(Day_fit, aes(x = Daylength_h, y = cd_opt)) +
     y = expression(c[d]~"(optimized)")
   ) +
   theme_minimal()
+# TODO: change name of the fit plot if needed
 ggsave(paste0("./cd_fit_all_stations_plot.png"), plot =cd_fit_Plot, device = "png", path ="./" , width = 15, height = 20, units = c("cm"))
 
 
-
+# TODO: change out dir name if needed
 out_dir <- "./logistic_fit_info/"
 
 # 1. Data behind the plot
@@ -287,6 +290,6 @@ for (i in seq_along(stations)) {
     #Day$ET0_Day_individual_fit_EST <- calc_ET0_day_EST(Day$cd_individual_fit,Day)
     Day$ET0_Day_fit_EST <- calc_ET0_day_EST(Day$cd_fit,Day)
   }
-  
+  # TODO: change the output name and directory if needed
   write.csv(Day,  paste0(sub_dir , station,  "_daily_fitted.csv"),  row.names = FALSE)
 }
