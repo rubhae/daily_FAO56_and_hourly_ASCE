@@ -1,7 +1,7 @@
 ### Script made for validating FAO56 Penman–Monteith method for Hourly and Daily data 
 ### The script Also contain the ASCE-EWRI method for estimating Net radiation and soil heat flux for Hourly data. 
 ### The script should mimic the ASCE-EWRI method for daily and hourly data: The ASCE standardized reference evapotranspiration equation. Reston, VA: American Society of Civil Engineers. https://doi.org/10.1061/9780784408056
-### Simon Fiil Svane, sfs@plen.ku.dk
+### Simon Fiil Svane, sfs@plen.ku.dk, import of ICOS station data added by Ruben Häberli
 
 Sys.setenv(TZ='UTC',"LANGUAGE"="EN")  ##make sure your computer is setup in UTC time zone without daylight savings
 options(scipen = 999)
@@ -20,7 +20,7 @@ library(minpack.lm)
 setwd(dirname(rstudioapi::getActiveDocumentContext()$path))### Set Working directory to the current folder
 
 convert_ICOS_to_format <- function(df) {
-  # Convert ICOS half-hourly CSV to hourly format
+  # Convert ICOS half-hourly CSV to hourly format, same as the Taastrup data
   # Expects raw ICOS CSV with column TIMESTAMP_START (format: YYYYmmddHHMM)
   # and standard ICOS variable names. Missing values (-9999) are set to NA.
   # Half-hourly data is aggregated to hourly (mean for met variables, sum for P).
@@ -45,11 +45,11 @@ convert_ICOS_to_format <- function(df) {
   mean_cols <- intersect(mean_cols, colnames(df))
   sum_cols  <- intersect(sum_cols,  colnames(df))
   
-  # Rename G_1 → G before aggregating (matches Python mean_cols mapping)
+  # Rename G_1 → G before aggregating (use top most G values)
   if ("G_1" %in% colnames(df) && !"G" %in% colnames(df)) {
     df$G <- df$G_1
   }
-  
+  # One station calls the closest wind speed measurement to the ground "WS_5", we adjust this here
   if ("WS_5" %in% colnames(df) && !"G" %in% colnames(df)) {
     df$WS <- df$WS_5
   }
@@ -78,7 +78,7 @@ convert_ICOS_to_format <- function(df) {
   df_hourly$Day   <- as.integer(format(df_hourly$POSIX_TIME, "%d"))
   df_hourly$Hour  <- as.integer(format(df_hourly$POSIX_TIME, "%H"))
   
-  # Legacy timestamp string (matches Python TIMESTAMP column)
+  # Legacy timestamp string
   df_hourly$TIMESTAMP <- format(df_hourly$POSIX_TIME, "%Y%m%d%H%M%S")
   
   df_hourly <- add_dew_point(df_hourly)
@@ -95,8 +95,8 @@ add_dew_point <- function(df, temp_col = "TA", rh_col = "RH", out_col = "DP") {
   # Adds column DP (°C) to the dataframe.
   
   # Define the constants
-  a <-  17.625 # 17.27
-  b <-  243.04 # 237.7
+  a <-  17.625
+  b <-  243.04
   
   T  <- as.numeric(df[[temp_col]])
   RH <- as.numeric(df[[rh_col]])
@@ -140,6 +140,7 @@ convert_input <- function(df,
 
 
 calc_ET0 <- function(station_parameters,ICOS=FALSE) {
+  # Function for the calculation of both dFAO-56 and hASCE
   
   ### load data and convert to
   WD <- read.csv(station_parameters$path,skip=station_parameters$skiprows, stringsAsFactors = FALSE)
@@ -199,7 +200,7 @@ calc_ET0 <- function(station_parameters,ICOS=FALSE) {
   dr<-1+0.033*cos(((2*pi)/365)*WD$Day_Year)
   ### Solar Declination 
   Declination<-0.409*sin(((2*pi)/365)*(WD$Day_Year-81))
-  ### Latitude of taastrup 
+  ### Convert latitude 
   Latitude<-(pi*Latitude)/180
   ### Daylength
   x <- -tan(Latitude) * tan(Declination)
@@ -256,9 +257,10 @@ calc_ET0 <- function(station_parameters,ICOS=FALSE) {
     ### cd value to switch surface resistance from rs = 50 s m−1 during daytime and rs = 200 s m−1 during nighttime according to allen et al. 2006
     WD$cd<-with(WD, ifelse(NR>0,0.24,0.96))
     #WD$cd<-with(WD, ifelse(SW_IN>10,0.24,0.96))
-    ### Allen 2006 hourly equation converted to W/m2 using the specifi heat capacity for water of 2.45 MJ/Kg thus the constant is 0.408 = (1/(2450000/(60*60)))=0.001469 for hourly timesteps; CN=37.5/1000 = 0.0375 is given as mg per hour in Allen et al 2006
+    ### Allen 2006 hourly equation converted to W/m2 using the specific heat capacity for water of 2.45 MJ/Kg thus the constant is 0.408 = (1/(2450000/(60*60)))=0.001469 for hourly timesteps; CN=37.5/1000 = 0.0375 is given as mg per hour in Allen et al 2006
     WD$ET0<-(0.001469*WD$S*(WD$NR-WD$G)+gamma*0.0375/(273.15+WD$TA)*WD$WS*(WD$es.ta-WD$ea))/(WD$S+gamma*(1+WD$cd*WD$WS))
   } else {
+    # If no net radiation mesured, set it to NA and continue with estimated
     missing <- ET0_required[!ET0_required %in% colnames(WD)]
     warning(paste("ET0 set to NA — missing columns:", paste(missing, collapse = ", ")))
     for (col in missing) {
@@ -280,13 +282,13 @@ calc_ET0 <- function(station_parameters,ICOS=FALSE) {
   ### Define start and end conditions as a cloudcover of 0.5
   WD$Cloud.Cover[1]<-0.5
   WD<-dplyr::mutate(WD,Cloud.Cover= replace(Cloud.Cover, n(), 0.5))
-  ### Linear interpolate cloud cover trough the night to the approximate morning cloud cover conditions
+  ### Linear interpolate cloud cover through the night to the approximate morning cloud cover conditions
   WD$Cloud.Cover<-na.approx(WD$Cloud.Cover)
   ### Do not allow cloud cover values lower than 0.3 according to the ASCE-EWRI report 
   WD$Cloud.Cover<-with(WD, ifelse(Cloud.Cover<0.3,0.3,Cloud.Cover)) ## See equation 45 in the ASCE-EWRI report
   
   ###############################################################################################
-  ### Net longwave radiation Rnl estimated following the FAO method following Brunt 1932, 1952 to predict surface emisivity using the method for hourly timesteps as provided in the ASCE report page 27-46 (Allen, et al. 2005)  
+  ### Net longwave radiation Rnl estimated following the FAO method following Brunt 1932, 1952 to predict surface emissivity using the method for hourly timesteps as provided in the ASCE report page 27-46 (Allen, et al. 2005)  
   
   ### cloudiness function
   fcd<-((1.35*WD$Cloud.Cover)-0.35)  ## See equation 45 in the ASCE-EWRI report
@@ -355,7 +357,7 @@ calc_ET0 <- function(station_parameters,ICOS=FALSE) {
   Weather_Day$S_mean<-apply.daily(Weather_Hour.xts$S, function(x) apply(x, 2, mean,na.rm = F)) ##
   
 
-### FAO penman Daily as reported in The ASCE standardized reference evapotranspiration equation. Reston, VA: American Society of Civil Engineers. https://doi.org/10.1061/9780784408056
+### FAO Penman Daily as reported in The ASCE standardized reference evapotranspiration equation. Reston, VA: American Society of Civil Engineers. https://doi.org/10.1061/9780784408056
 
   Weather_Day$es.ta_Max<-0.611*exp((17.27*(Weather_Day$TA_Max/(Weather_Day$TA_Max+273.15-35.9)))) ### See equation 8 in the ASCE-EWRI-Report 
   Weather_Day$es.ta_Min<-0.611*exp((17.27*(Weather_Day$TA_Min/(Weather_Day$TA_Min+273.15-35.9)))) ### See equation 8 in the ASCE-EWRI-Report 
@@ -410,12 +412,12 @@ calc_ET0 <- function(station_parameters,ICOS=FALSE) {
 }
 
 
-
+# TODO: Now prepare all the data, adjust all the paths to the actual files and select which stations to run
 
 
 ### Set up Constants for Taastrup
 taastrup_inputs <- list(
-  path        = "./Data/new_station/TAASTRUP_20140101_20241231_HOURLY.csv",
+  path        = "./PATH_TO_FILE/TAASTRUP_20140101_20241231_HOURLY.csv",
   skiprows    = 34,
   Name        = "Taastrup",
   Latitude    = 55.67, #degress
@@ -429,7 +431,7 @@ taastrup_inputs <- list(
 
 ### Set up Constants for Abisko #From: https://meta.icos-cp.eu/resources/stations/ES_SE-Sto
 abisko_inputs <- list(
-  path        = "./Data/Abisko-Stordalen/METEO/ICOSETC_SE-Sto_METEO_L2_2022-2025.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_SE-Sto_METEO_L2_2022-2025.csv",
   skiprows    = 0,
   Name        = "Abisko",
   Latitude    = 68.36, #degress
@@ -443,7 +445,7 @@ abisko_inputs <- list(
 
 ### Set up Constants for Borgo_Cioffi #From: https://meta.icos-cp.eu/resources/stations/ES_IT-BCi
 Borgo_Cioffi_inputs <- list(
-  path        = "./Data/Borgo_Cioffi/ICOSETC_IT-BCi_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_IT-BCi_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Borgo_Cioffi",
   Latitude    = 40.52, #degress
@@ -457,7 +459,7 @@ Borgo_Cioffi_inputs <- list(
 
 ### Set up Constants for Sodankyla #From: https://meta.icos-cp.eu/resources/stations/ES_FI-Sod
 Sodankyla_inputs <- list(
-  path        = "./Data/Sodankyla/ICOSETC_FI-Sod_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_FI-Sod_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Sodankyla",
   Latitude    = 67.36, #degress
@@ -471,7 +473,7 @@ Sodankyla_inputs <- list(
 
 ### Set up Constants for Hohes_Holz #From: https://meta.icos-cp.eu/resources/stations/ES_DE-HoH
 Hohes_Holz_inputs <- list(
-  path        = "./Data/Hohes_Holz/ICOSETC_DE-HoH_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_DE-HoH_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Hohes_Holz",
   Latitude    = 52.09, #degress
@@ -485,7 +487,7 @@ Hohes_Holz_inputs <- list(
 
 ### Set up Constants for Varrio #From: https://meta.icos-cp.eu/resources/stations/ES_FI-Var
 Varrio_inputs <- list(
-  path        = "./Data/Varrio/ICOSETC_FI-Var_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_FI-Var_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Varrio",
   Latitude    = 67.75, #degress
@@ -500,7 +502,7 @@ Varrio_inputs <- list(
 
 ### Set up Constants for Degero #From: https://meta.icos-cp.eu/resources/stations/ES_SE-Deg
 Degero_inputs <- list(
-  path        = "./Data/Degero/ICOSETC_SE-Deg_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_SE-Deg_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Degero",
   Latitude    = 64.18203, #degress
@@ -514,7 +516,7 @@ Degero_inputs <- list(
 
 ### Set up Constants for Hyltemossa #From: https://meta.icos-cp.eu/resources/stations/ES_SE-Htm
 Hyltemossa_inputs <- list(
-  path        = "./Data/Hyltemossa/ICOSETC_SE-Htm_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_SE-Htm_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Hyltemossa",
   Latitude    = 56.09763, #degress
@@ -528,7 +530,7 @@ Hyltemossa_inputs <- list(
 
 ### Set up Constants for Loobos #From: https://meta.icos-cp.eu/objects/QfstRcIlaOI5kNIgBhSCKinI
 Loobos_inputs <- list(
-  path        = "./Data/Loobos/ICOSETC_NL-Loo_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_NL-Loo_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Loobos",
   Latitude    = 52.166447, #degress
@@ -542,7 +544,7 @@ Loobos_inputs <- list(
 
 ### Set up Constants for LasMajadas #From: https://meta.icos-cp.eu/objects/ei48butWy0H0b12KOZy2njyw
 LasMajadas_inputs <- list(
-  path        = "./Data/LasMajadas/ICOSETC_ES-LMa_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_ES-LMa_METEO_L2.csv",
   skiprows    = 0,
   Name        = "LasMajadas",
   Latitude    = 39.94033, #degress
@@ -556,7 +558,7 @@ LasMajadas_inputs <- list(
 
 ### Set up Constants for Castelporziano #From: https://meta.icos-cp.eu/resources/stations/ES_IT-Cp2
 Castelporziano_inputs <- list(
-  path        = "./Data/Castelporziano/ICOSETC_IT-Cp2_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_IT-Cp2_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Castelporziano",
   Latitude    = 41.704266, #degress
@@ -570,7 +572,7 @@ Castelporziano_inputs <- list(
 
 ### Set up Constants for Font_Blanche #From: https://meta.icos-cp.eu/objects/sf_1BWI_jtZMQ8sZZJ7sMg2y
 Font_Blanche_inputs <- list(
-  path        = "./Data/Font_Blanche/ICOSETC_FR-FBn_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_FR-FBn_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Font_Blanche",
   Latitude    = 43.24079, #degress
@@ -585,7 +587,7 @@ Font_Blanche_inputs <- list(
 
 ### Set up Constants for Kenttarova #From: https://meta.icos-cp.eu/resources/stations/ES_FI-Ken
 Kenttarova_inputs <- list(
-  path        = "./Data/Kenttarova/ICOSETC_FI-Ken_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_FI-Ken_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Kenttarova",
   Latitude    = 67.98721, #degress
@@ -599,7 +601,7 @@ Kenttarova_inputs <- list(
 
 ### Set up Constants for Toulouse #From: https://meta.icos-cp.eu/resources/stations/ES_FR-Tou
 Toulouse_inputs <- list(
-  path        = "./Data/Toulouse/ICOSETC_FR-Tou_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_FR-Tou_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Toulouse",
   Latitude    = 43.572857, #degress
@@ -613,7 +615,7 @@ Toulouse_inputs <- list(
 
 ### Set up Constants for Grosses_Bruch #From: https://meta.icos-cp.eu/resources/stations/ES_DE-GsB
 Grosses_Bruch_inputs <- list(
-  path        = "./Data/Grosses_Bruch/ICOSETC_DE-GsB_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_DE-GsB_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Grosses_Bruch",
   Latitude    = 52.029648, #degress
@@ -627,7 +629,7 @@ Grosses_Bruch_inputs <- list(
 
 ### Set up Constants for Fendt #From: https://meta.icos-cp.eu/resources/stations/ES_DE-Fen
 Fendt_inputs <- list(
-  path        = "./Data/Fendt/ICOSETC_DE-Fen_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_DE-Fen_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Fendt",
   Latitude    = 47.832905, #degress
@@ -641,7 +643,7 @@ Fendt_inputs <- list(
 
 ### Set up Constants for Rollesbroich #From: https://meta.icos-cp.eu/resources/stations/ES_DE-RuR
 Rollesbroich_inputs <- list(
-  path        = "./Data/Rollesbroich/ICOSETC_DE-RuR_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_DE-RuR_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Rollesbroich",
   Latitude    = 50.621914, #degress
@@ -656,7 +658,7 @@ Rollesbroich_inputs <- list(
 
 ### Set up Constants for Siikaneva #From: https://meta.icos-cp.eu/resources/stations/ES_FI-Sii
 Siikaneva_inputs <- list(
-  path        = "./Data/Siikaneva/ICOSETC_FI-Sii_METEO_L2.csv",
+  path        = "./PATH_TO_FILE/ICOSETC_FI-Sii_METEO_L2.csv",
   skiprows    = 0,
   Name        = "Siikaneva",
   Latitude    = 61.83265, #degress
@@ -670,21 +672,22 @@ Siikaneva_inputs <- list(
 
 ###Interim data until End of August 2026:
 abisko_inputs_INTERIM <- abisko_inputs
-abisko_inputs_INTERIM$path <- "./Data/INTERIM/ICOSETC_SE-Sto_METEO_INTERIM_L2/ICOSETC_SE-Sto_METEO_INTERIM_L2.csv"
+abisko_inputs_INTERIM$path <- "./PATH_TO_FILE/ICOSETC_SE-Sto_METEO_INTERIM_L2.csv"
 abisko_inputs_INTERIM$Name <- paste(abisko_inputs$Name , "INTERIM", sep="_")
 
 Degero_inputs_INTERIM <- Degero_inputs
-Degero_inputs_INTERIM$path <- "./Data/INTERIM/ICOSETC_SE-Deg_METEO_INTERIM_L2/ICOSETC_SE-Deg_METEO_INTERIM_L2.csv"
+Degero_inputs_INTERIM$path <- "./PATH_TO_FILE/ICOSETC_SE-Deg_METEO_INTERIM_L2.csv"
 Degero_inputs_INTERIM$Name <- paste(Degero_inputs$Name , "INTERIM", sep="_")
 
 Siikaneva_inputs_INTERIM <- Siikaneva_inputs
-Siikaneva_inputs_INTERIM$path <- "./Data/INTERIM/ICOSETC_FI-Sii_METEO_INTERIM_L2/ICOSETC_FI-Sii_METEO_INTERIM_L2.csv"
+Siikaneva_inputs_INTERIM$path <- "./PATH_TO_FILE/ICOSETC_FI-Sii_METEO_INTERIM_L2.csv"
 Siikaneva_inputs_INTERIM$Name <- paste(Siikaneva_inputs$Name , "INTERIM", sep="_")
 
 Borgo_Cioffi_inputs_INTERIM <- Borgo_Cioffi_inputs
-Borgo_Cioffi_inputs_INTERIM$path <- "./Data/INTERIM/ICOSETC_IT-BCi_METEO_INTERIM_L2/ICOSETC_IT-BCi_METEO_INTERIM_L2.csv"
+Borgo_Cioffi_inputs_INTERIM$path <- "./PATH_TO_FILE/ICOSETC_IT-BCi_METEO_INTERIM_L2.csv"
 Borgo_Cioffi_inputs_INTERIM$Name <- paste(Borgo_Cioffi_inputs$Name , "INTERIM", sep="_")
 
+# TODO: Select which stations to run
 #stations <- list(taastrup_inputs,abisko_inputs,Borgo_Cioffi_inputs,Sodankyla_inputs,Hohes_Holz_inputs,Degero_inputs,Hyltemossa_inputs,Loobos_inputs,LasMajadas_inputs,Varrio_inputs,Castelporziano_inputs,Font_Blanche_inputs,Kenttarova_inputs,Toulouse_inputs,Grosses_Bruch_inputs,Fendt_inputs,Rollesbroich_inputs)
 stations <- list(taastrup_inputs,Grosses_Bruch_inputs,Rollesbroich_inputs,Toulouse_inputs,LasMajadas_inputs,abisko_inputs_INTERIM,Degero_inputs_INTERIM,Siikaneva_inputs_INTERIM,Borgo_Cioffi_inputs_INTERIM)
 for (station in stations) {
@@ -699,6 +702,7 @@ for (station in stations) {
   Hour   <- result[[2]]
   
   # save each station using its name
+  # TODO: set the output path
   sub_dir <- paste0("./Output/", station$Name, "/")
   if (! file.exists(sub_dir)){
     dir.create(sub_dir )
