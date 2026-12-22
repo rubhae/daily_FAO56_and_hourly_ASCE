@@ -10,6 +10,4 @@ In order to recreate all the figures in the article, you have to recreate the fo
 5. To create the figures from the manuscript, you can run the Python scripts 03_create_plots_taastrup.ipynb and 04_create_plots_ICOS.ipynb:
 - 03_create_plots_taastrup.ipynb for figures 2, 3, 5, 7, S7
 - 04_create_plots_ICOS.ipynb for figures 4, 6, S1, table 2 and the figure in the graphical abstract
-6. To create the figures in the supplement, you can run the Python scripts 05_plots_supplement_aggregation_methods.ipynb and 06_plots_supplement_wind_speed.ipynb:
-- 05_plots_supplement_aggregation_methods.ipynb for figures S2, S3, S4
-- 06_plots_supplement_wind_speed.ipynb for figures S5, S6
+6. To create the figures in the supplement, you can run the Python scripts 05_plots_supplement.ipynb for figures S2 - S6
